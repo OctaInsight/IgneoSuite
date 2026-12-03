@@ -6,7 +6,10 @@ Typical use in an app:
     APP = App(id="igneosuite", name="IgneoSuite", family="science", url="https://igneosuite.streamlit.app/")
     user = require_login(APP)        # shows the app's own login/register page until the user is signed in
     with st.sidebar:
-        sidebar(APP)                 # Log in / Log out / Octa suite
+        sidebar(APP)                 # Log in / Log out / Octa suite (+ 🛡️ Octa admin for admins)
+
+Octa admins get the admin centre (octa_auth/admin.py) in every app that does this: requests from all Octa apps,
+every user's access, account status. Nothing else to add.
 
 The sign-in lives in the address bar (?session=…), so it survives a browser refresh and is carried to other
 Octa apps through their links. It ends after 3 hours without activity.
@@ -26,12 +29,16 @@ from . import client, mail
 FAMILIES = {
     "cloudearthi": "CloudEARTHi-Octa apps",
     "science": "Octa scientific apps",
+    "education": "Innovation, Education and Training apps",
     "games": "Octa games",
+    "performance": "Performance Apps",
 }
 FAMILY_HELP = {
     "cloudearthi": "Proposals and funded projects: partners, proposals, KPIs, project progress, finances, risks, hours and tasks",
     "science": "Open scientific tools, such as IgneoSuite for igneous geochemistry",
+    "education": "Matchmaking and tools for innovation, education and training projects and events",
     "games": "Octa games (coming soon)",
+    "performance": "Keeping the Octa apps, websites and databases running well (Octa Insight only)",
 }
 RECHECK_SECONDS = 60
 _LOGO = Path(__file__).with_name("octa_logo.png")
@@ -62,6 +69,11 @@ SUITE_URL = "https://octa-suite.streamlit.app/"
 
 def portal_url() -> str:
     return client.setting("portal_url", "") or SUITE_URL
+
+
+def _same_site(a: str, b: str) -> bool:
+    norm = lambda u: (u or "").strip().lower().split("?")[0].rstrip("/")  # noqa: E731
+    return bool(a) and norm(a) == norm(b)
 
 
 def suite_link(app: App) -> str:
@@ -207,6 +219,10 @@ def require_login(app: App, required: bool = True) -> dict | None:
         if not has_access(user, app):
             _page_wrap(app, lambda a: _no_access_page(a, user))
             st.stop()
+        from . import admin
+        if admin.is_admin(user) and admin.is_open():
+            admin.render(app, user)     # the Octa admin centre, opened from the sidebar button
+            st.stop()
         return user
     if not required and not _state().get("want_login") and not st.query_params.get("register"):
         return None
@@ -282,9 +298,10 @@ def _cloud_apps():
 def _register_form(app: App):
     family = app.family
     if app.id == "portal":
-        family = st.radio("Which Octa apps are you mainly here for?", list(FAMILIES), format_func=FAMILIES.get,
-                          captions=[FAMILY_HELP[f] for f in FAMILIES], key="octa_reg_family")
-    req = family in ("science", "cloudearthi")
+        choices = [f for f in FAMILIES if f != "performance"]   # internal Octa Insight apps: not a sign-up choice
+        family = st.radio("Which Octa apps are you mainly here for?", choices, format_func=FAMILIES.get,
+                          captions=[FAMILY_HELP[f] for f in choices], key="octa_reg_family")
+    req = family in ("science", "cloudearthi", "education")
     with st.form("octa_register"):
         c1, c2 = st.columns(2)
         first = c1.text_input("First name *")
@@ -322,6 +339,14 @@ def _register_form(app: App):
             default = [app.id] if app.id in names else []
             asked = st.multiselect("Apps you need access to (an Octa administrator approves each one)",
                                    list(names), default=default, format_func=names.get)
+        elif family == "education":
+            st.markdown("**Innovation, education and training profile**")
+            c5, c6 = st.columns(2)
+            profile["organisation_type"] = c5.selectbox(
+                "Type of organisation", ["", "University or school", "Research institute", "Company or start-up",
+                                         "Public body", "NGO or association", "Other"])
+            profile["linkedin"] = c6.text_input("LinkedIn")
+            profile["interests"] = st.text_area("Topics you work on or want partners for (one per line)", height=80)
         elif family == "games":
             profile["nickname"] = st.text_input("Player name")
         ok = st.form_submit_button("Create account", type="primary", use_container_width=True)
@@ -343,7 +368,7 @@ def _register_form(app: App):
     if problems:
         st.error("Please give " + ", ".join(problems) + ".")
         return
-    for k in ("institutes", "projects"):
+    for k in ("institutes", "projects", "interests"):
         if k in profile:
             profile[k] = [x.strip() for x in profile[k].splitlines() if x.strip()]
     profile = {k: (v.strip() if isinstance(v, str) else v) for k, v in profile.items() if v}
@@ -550,3 +575,6 @@ def sidebar(app: App):
             st.rerun()
     if app.id != "portal":
         c2.link_button("Octa suite", with_session(suite_link(app)), use_container_width=True)
+    if u and u.get("role") == "admin":
+        from . import admin
+        admin.sidebar_button(app)   # 🛡️ Octa admin: requests from all apps, users and access
